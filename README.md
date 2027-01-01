@@ -15,7 +15,3 @@ HKW 的 .NET 10 工具库.
 | 通用工具 | [Extensions](HKW.Utils/Extensions), [Exceptions](HKW.Utils/Exceptions), [SplitUtils](HKW.Utils/Utils/SplitUtils), [FileUtils](HKW.Utils/Utils/FileUtils.cs) |
 
 可观察集合直接实现 .NET 通知接口及本库的 Changing/Changed 接口. 包装器操作完整源集合, 过滤结果在 `Filtered*` 属性中. 后端必须遵守稳定比较器, 独占写入等各类型契约, 不能将任意外部集合视为事务后端.
-
-## 许可
-
-包许可声明为 MIT.
