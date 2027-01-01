@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using BenchmarkDotNet.Attributes;
 using HKW.HKWUtils;
+using HKW.HKWUtils.Collections;
 using HKW.HKWUtils.Extensions;
 using HKW.HKWUtils.Observable;
 
@@ -38,7 +39,9 @@ public class EventArgsBenchmarks
     public void Validate()
     {
         if (Subscribed ? _received?.PropertyName != "Count" : _received is not null)
-            throw new InvalidOperationException("Event delivery does not match the subscription state.");
+            throw new InvalidOperationException(
+                "Event delivery does not match the subscription state."
+            );
     }
 
     /// <inheritdoc/>
@@ -90,10 +93,81 @@ public class GeometryNotificationBenchmarks
         if (EqualAssignment() != before || _changing != changing || _changed != changed)
             throw new InvalidOperationException("Equal geometry assignment must not notify.");
         var expectedEvents = Subscribed ? 2 : 0;
-        if (ChangedAssignment() != (before ^ 1)
-            || _changing - changing != expectedEvents || _changed - changed != expectedEvents)
-            throw new InvalidOperationException("Changed geometry assignment must update and notify derived properties.");
+        if (
+            ChangedAssignment() != (before ^ 1)
+            || _changing - changing != expectedEvents
+            || _changed - changed != expectedEvents
+        )
+            throw new InvalidOperationException(
+                "Changed geometry assignment must update and notify derived properties."
+            );
     }
+}
+
+[MemoryDiagnoser]
+public class BindingSetBenchmarks
+{
+    public enum Backend
+    {
+        HashSet,
+        OrderedHashSet,
+        SortedSet,
+    }
+
+    [Params(64, 1024)]
+    public int Count { get; set; }
+
+    [Params(false, true)]
+    public bool CustomEvents { get; set; }
+
+    [ParamsAllValues]
+    public Backend Target { get; set; }
+
+    internal ObservableSet<int> Source { get; private set; } = null!;
+    internal ISet<int> Projection { get; private set; } = null!;
+    private IDisposable _binding = null!;
+
+    internal ISet<int> CreateTarget() =>
+        Target switch
+        {
+            Backend.HashSet => new HashSet<int>(),
+            Backend.OrderedHashSet => new OrderedHashSet<int>(),
+            Backend.SortedSet => new SortedSet<int>(),
+            _ => throw new ArgumentOutOfRangeException(nameof(Target)),
+        };
+
+    // 每轮仅调用一次, 计时不含建集和绑定. 一次测量包含 Count 次单项通知.
+    [IterationSetup(Target = nameof(Append))]
+    public void SetupAppend() => Bind(new ObservableSet<int>(Count));
+
+    [IterationSetup(Target = nameof(Remove))]
+    public void SetupRemove() => Bind(new ObservableSet<int>(Enumerable.Range(0, Count)));
+
+    private void Bind(ObservableSet<int> source)
+    {
+        Source = source;
+        Projection = CreateTarget();
+        _binding = CustomEvents ? source.BindingSetX(Projection) : source.BindingSet(Projection);
+    }
+
+    [Benchmark]
+    public int Append()
+    {
+        for (var i = 0; i < Count; i++)
+            Source.Add(i);
+        return Projection.Count;
+    }
+
+    [Benchmark]
+    public int Remove()
+    {
+        for (var i = 0; i < Count; i++)
+            Source.Remove(i);
+        return Projection.Count;
+    }
+
+    [IterationCleanup]
+    public void Cleanup() => _binding.Dispose();
 }
 
 [MemoryDiagnoser]
@@ -132,13 +206,21 @@ public class BindingBatchBenchmarks
     public void Validate()
     {
         if (_source.SequenceEqual(_items) is false || _target.SequenceEqual(_items) is false)
-            throw new InvalidOperationException("Bound target contents do not match the source batch.");
+            throw new InvalidOperationException(
+                "Bound target contents do not match the source batch."
+            );
     }
 
     [GlobalCleanup]
     public void Cleanup()
     {
-        try { Validate(); }
-        finally { _binding.Dispose(); }
+        try
+        {
+            Validate();
+        }
+        finally
+        {
+            _binding.Dispose();
+        }
     }
 }

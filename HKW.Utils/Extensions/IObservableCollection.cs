@@ -6,6 +6,16 @@ namespace HKW.HKWUtils.Extensions;
 /// <summary>
 /// 可观察集合的单向绑定扩展
 /// </summary>
+/// <remarks>
+/// <para>创建时按可枚举源的快照覆盖目标, 绑定期间由绑定独占写入目标. 释放令牌停止后续同步,
+/// 不清空目标, 可重复释放. 已捕获的通知仍可能完成.</para>
+/// <para>应在源通知结束后创建绑定. 对能读取计数的外部源, 列表增删或不等长替换的长度变化
+/// 与预期不符时按源重建. 无计数源和等长偏差不保证能检测, 不支持依赖通知重入.</para>
+/// <para>字典源的键须按目标比较器唯一. 替换时能确认同一键才原位更新, 显式换键可改变顺序和选择.
+/// <see cref="DateTimeOffset"/> 键改变偏移量视为换键, 其他等价值类型键可能保留原表示.
+/// 本库可观察字典作为目标时, 同键替换会同步新的值对象引用, 即使新旧值相等.
+/// 重复键会引发异常. 初始化或同步失败时解除失败的绑定并传播异常, 不保证回滚已执行的写入.</para>
+/// </remarks>
 public static partial class ObservableCollectionExtensions
 {
     #region BindingList

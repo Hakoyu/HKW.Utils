@@ -26,6 +26,7 @@ public class ObservableDictionaryWrapper<TKey, TValue, TDictionary>
 #pragma warning restore S2436
     : IObservableDictionary<TKey, TValue>,
         IReadOnlyObservableDictionary<TKey, TValue>,
+        IBindingDictionary<TKey, TValue>,
         ICollectionNotificationState
     where TKey : notnull
     where TDictionary : IDictionary<TKey, TValue>
@@ -156,28 +157,39 @@ public class ObservableDictionaryWrapper<TKey, TValue, TDictionary>
     public TValue this[TKey key]
     {
         get => SourceDictionary[key];
-        set
+        set => SetValue(key, value, binding: false);
+    }
+
+    void IBindingDictionary<TKey, TValue>.SetBoundValue(TKey key, TValue value) =>
+        SetValue(key, value, binding: true);
+
+    private void SetValue(TKey key, TValue value, bool binding)
+    {
+        using var operation = BeginOperation();
+        if (SourceDictionary.TryGetValue(key, out var oldValue) is false)
         {
-            using var operation = BeginOperation();
-            if (SourceDictionary.TryGetValue(key, out var oldValue) is false)
-            {
-                var pair = new KeyValuePair<TKey, TValue>(key, value);
-                // 字典允许不存在的 key 作为键,会创建新的键值对
-                var args = OnDictionaryAdding(pair);
-                SourceDictionary.Add(key, value);
-                OnDictionaryAdded(args, pair);
-            }
-            else
-            {
-                if (EqualityComparer<TValue>.Default.Equals(oldValue, value))
-                    return;
-                var oldPair = GetStoredPair(key, oldValue);
-                var newPair = new KeyValuePair<TKey, TValue>(oldPair.Key, value);
-                var args = OnDictionaryReplacing(newPair, oldPair);
-                SourceDictionary[key] = value;
-                OnDictionaryReplaced(args, newPair, oldPair);
-            }
+            var pair = new KeyValuePair<TKey, TValue>(key, value);
+            var adding = OnDictionaryAdding(pair);
+            SourceDictionary.Add(key, value);
+            OnDictionaryAdded(adding, pair);
+            return;
         }
+
+        // 绑定需同步源对象的实际引用, 普通赋值仍按值去重.
+        var unchanged =
+            binding && typeof(TValue).IsValueType is false
+                ? ReferenceEquals(oldValue, value)
+                : EqualityComparer<TValue>.Default.Equals(oldValue, value);
+        if (unchanged)
+            return;
+        var oldPair = GetStoredPair(key, oldValue);
+        var newPair = new KeyValuePair<TKey, TValue>(oldPair.Key, value);
+        var args = OnDictionaryReplacing(newPair, oldPair);
+        if (binding && SourceDictionary is IBindingDictionary<TKey, TValue> inner)
+            inner.SetBoundValue(key, value);
+        else
+            SourceDictionary[key] = value;
+        OnDictionaryReplaced(args, newPair, oldPair);
     }
 
     /// <inheritdoc/>

@@ -730,6 +730,205 @@ public class BindingRepairTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SameKeyReplacementPreservesSelectionAndOrder(bool custom)
+    {
+        var source = new ObservableDictionary<string, int> { ["a"] = 1, ["b"] = 2 };
+        var target = new ObservableSelectableDictionary<string, int>();
+        using var token = custom
+            ? source.BindingDictionaryX(target)
+            : source.BindingDictionary(target);
+        target.SelectedKey = "a";
+        var actions = new List<NotifyCollectionChangedAction>();
+        target.CollectionChanged += (_, e) => actions.Add(e.Action);
+        source["a"] = 3;
+        Assert.AreEqual(0, target.SelectedIndex);
+        Assert.AreEqual(3, target.SelectedValue);
+        Assert.AreSequenceEqual(source.Keys, target.Keys);
+        Assert.AreSequenceEqual(new[] { NotifyCollectionChangedAction.Replace }, actions);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void EqualButDistinctValuesReachSelectionAndDownstreamBindings(bool batch)
+    {
+        var original = new string('x', 1);
+        var next = new string('x', 1);
+        var source = new RangeSource<KeyValuePair<string, string>>([
+            new("a", original),
+            new("b", "y"),
+        ]);
+        var target = new ObservableSelectableDictionary<string, string>();
+        var downstream = new ObservableSelectableDictionary<string, string>();
+        using var link = source.BindingDictionary(target);
+        using var custom = target.BindingDictionaryX(downstream);
+        target.SelectedKey = downstream.SelectedKey = "a";
+        var changes = new List<NotifyCollectionChangedAction>();
+        var properties = new List<string?>();
+        target.CollectionChanged += (_, e) => changes.Add(e.Action);
+        target.PropertyChanged += (_, e) => properties.Add(e.PropertyName);
+
+        if (batch)
+            source.ReplaceRange(0, 2, [new("a", next), new("b", "y")]);
+        else
+            source.ReplaceRange(0, 1, [new("a", next)]);
+
+        Assert.AreSame(next, target["a"]);
+        Assert.AreSame(next, target.SelectedValue);
+        Assert.AreSame(next, downstream["a"]);
+        Assert.AreSame(next, downstream.SelectedItem.Value);
+        Assert.AreEqual(0, target.SelectedIndex);
+        Assert.AreSequenceEqual(new[] { NotifyCollectionChangedAction.Replace }, changes);
+        Assert.AreEqual(1, properties.Count(p => p == nameof(target.SelectedValue)));
+        Assert.AreEqual(1, properties.Count(p => p == nameof(target.SelectedItem)));
+        Assert.IsFalse(properties.Contains(nameof(target.HasSelection)));
+        target["a"] = original;
+        Assert.AreSame(next, target["a"]);
+        Assert.HasCount(1, changes);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SortedBatchValidationAvoidsQuadraticComparisons(bool useList)
+    {
+        var comparisons = 0;
+        var comparer = Comparer<int>.Create(
+            (x, y) =>
+            {
+                comparisons++;
+                return x.CompareTo(y);
+            }
+        );
+        IDictionary<int, int> target = useList
+            ? new SortedList<int, int>(comparer)
+            : new SortedDictionary<int, int>(comparer);
+        const int count = 512;
+        var source = new RangeSource<KeyValuePair<int, int>>(
+            Enumerable.Range(0, count).Select(i => KeyValuePair.Create(i, i))
+        );
+        using var token = source.BindingDictionary(target);
+        var replacement = Enumerable
+            .Range(0, count)
+            .Select(i => KeyValuePair.Create(i, i + 1))
+            .ToArray();
+        (replacement[0], replacement[1]) = (replacement[1], replacement[0]);
+        comparisons = 0;
+        source.ReplaceRange(0, count, replacement);
+        Assert.IsTrue(comparisons < count * 100, $"Unexpected comparison count: {comparisons}");
+        Assert.AreEqual(1, target[0]);
+        Assert.AreEqual(count, target[count - 1]);
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            source.ReplaceRange(0, 2, [new(2, 1), new(1, 2)])
+        );
+        Assert.AreEqual(3, target[2]);
+    }
+
+    [TestMethod]
+    public void ReplacementPreservesExplicitOffsetOfEquivalentTimeKey()
+    {
+        var utc = DateTimeOffset.UnixEpoch;
+        var local = utc.ToOffset(TimeSpan.FromHours(8));
+        var source = new ObservableCollection<KeyValuePair<DateTimeOffset, int>> { new(utc, 1) };
+        var target = new Dictionary<DateTimeOffset, int>();
+        using var token = source.BindingDictionary(target);
+        source[0] = new(local, 2);
+        Assert.IsTrue(local.EqualsExact(target.Keys.Single()));
+        Assert.AreEqual(2, target[utc]);
+    }
+
+    [TestMethod]
+    public void BatchReplacementKeepsUnchangedValueKeySelected()
+    {
+        var source = new RangeSource<KeyValuePair<int, int>>([new(0, 1), new(1, 2)]);
+        var target = new ObservableSelectableDictionary<int, int>();
+        using var token = source.BindingDictionary(target);
+        target.SelectedKey = 0;
+        source.ReplaceRange(0, 2, [new(0, 3), new(2, 4)]);
+        Assert.AreEqual(0, target.SelectedIndex);
+        Assert.AreEqual(3, target.SelectedValue);
+        Assert.IsFalse(target.ContainsKey(1));
+        Assert.AreEqual(4, target[2]);
+    }
+
+    [TestMethod]
+    public void ReplacementStoresNewReferenceEvenWhenKeysCompareEqual()
+    {
+        var first = new string('x', 1);
+        var second = new string('x', 1);
+        var source = new ObservableCollection<KeyValuePair<string, int>> { new(first, 1) };
+        var target = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        using var token = source.BindingDictionary(target);
+        source[0] = new(second, 2);
+        Assert.AreSame(second, target.Keys.Single());
+        source[0] = new("X", 3);
+        Assert.AreEqual("X", target.Keys.Single());
+    }
+
+    [TestMethod]
+    public void ReplacementCollisionDetachesOnlyFailedTarget()
+    {
+        var source = new ObservableCollection<KeyValuePair<string, int>>
+        {
+            new("a", 1),
+            new("b", 2),
+        };
+        var target = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var other = new Dictionary<string, int>();
+        using var token = source.BindingDictionary(target);
+        using var second = source.BindingDictionary(other);
+        Assert.ThrowsExactly<ArgumentException>(() => source[0] = new("B", 3));
+        Assert.AreEqual(1, target["a"]);
+        Assert.AreEqual(2, target["b"]);
+        source.RemoveAt(0);
+        Assert.AreEqual(2, target.Count);
+        Assert.AreEqual(1, other.Count);
+        Assert.AreEqual(2, other["b"]);
+        token.Dispose();
+    }
+
+    [TestMethod]
+    public void UnknownDictionaryComparerDoesNotSilentlyOverwriteExistingKey()
+    {
+        var source = new RangeSource<KeyValuePair<string, object>>([new("a", 1), new("b", 2)]);
+        IDictionary<string, object?> target = new System.Dynamic.ExpandoObject();
+        using var token = source.BindingDictionary(target);
+        Assert.Throws<ArgumentException>(() => source.ReplaceRange(0, 1, [new("b", 3)]));
+        Assert.AreEqual(2, target["b"]);
+        Assert.AreEqual(0, source.Subscribers);
+    }
+
+    [TestMethod]
+    public void BatchSwapAllowsRenamingButRejectsDuplicateReplacementKeys()
+    {
+        var source = new RangeSource<KeyValuePair<string, int>>([new("a", 1), new("b", 2)]);
+        var target = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        using var token = source.BindingDictionary(target);
+        source.ReplaceRange(0, 2, [new("b", 3), new("A", 4)]);
+        Assert.IsTrue(target.Keys.Any(key => key == "A"));
+        Assert.AreEqual(3, target["b"]);
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            source.ReplaceRange(0, 2, [new("c", 5), new("C", 6)])
+        );
+        Assert.AreEqual(4, target["a"]);
+        Assert.AreEqual(3, target["b"]);
+        Assert.AreEqual(0, source.Subscribers);
+    }
+
+    [TestMethod]
+    public void CustomReplacementRejectsCollisionUnderTargetComparer()
+    {
+        var source = new DictionarySource { ["B"] = 4 };
+        var target = new ObservableDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        using var token = source.BindingDictionaryX(target);
+        Assert.ThrowsExactly<ArgumentException>(source.Rename);
+        Assert.AreEqual(1, target["a"]);
+        Assert.AreEqual(4, target["B"]);
+    }
+
+    [TestMethod]
     public void F14_CustomDictionaryReplacementCanChangeKeys()
     {
         var source = new DictionarySource();

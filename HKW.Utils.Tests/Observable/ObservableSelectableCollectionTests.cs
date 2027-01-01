@@ -9,6 +9,35 @@ namespace HKW.HKWUtilsTests.Observable;
 public class ObservableSelectableCollectionTests
 {
     [TestMethod]
+    public void SelectionUsesStoredKeyIdentityAcrossAllEntryPoints()
+    {
+        var first = new string('x', 1);
+        var second = new string('x', 1);
+        var map = new ObservableSelectableDictionary<string, int>(
+            ReferenceEqualityComparer.Instance
+        )
+        {
+            [first] = 1,
+            [second] = 1,
+        };
+        map.SelectedIndex = 0;
+        var changes = new List<string?>();
+        map.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+        map.SelectedIndex = 1;
+        Assert.AreSame(second, map.SelectedKey);
+        Assert.AreEqual(1, map.SelectedIndex);
+        map.SelectedKey = first;
+        Assert.AreSame(first, map.SelectedItem.Key);
+        map.SelectedItem = new(second, 1);
+        Assert.AreSame(second, map.SelectedKey);
+        map.SelectedIndex = 1;
+        Assert.AreEqual(3, changes.Count(name => name == nameof(map.SelectedIndex)));
+        Assert.AreEqual(3, changes.Count(name => name == nameof(map.SelectedKey)));
+        Assert.AreEqual(3, changes.Count(name => name == nameof(map.SelectedItem)));
+        Assert.HasCount(9, changes);
+    }
+
+    [TestMethod]
     public void ObservableSelectableList_SelectionTest()
     {
         var list = new ObservableSelectableList<string>(["1", "2", "3"]);

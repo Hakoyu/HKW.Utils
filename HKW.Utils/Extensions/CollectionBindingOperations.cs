@@ -20,6 +20,14 @@ internal static class CollectionBindingOperations
         ResetList(target, Snapshot<T>(source));
         return e =>
         {
+            var delta = e.Action switch
+            {
+                ListChangeAction.Add => 1,
+                ListChangeAction.Remove => -1,
+                _ => 0,
+            };
+            if (ResyncListIfNeeded(source, target, delta))
+                return;
             switch (e.Action)
             {
                 case ListChangeAction.Add:
@@ -69,6 +77,8 @@ internal static class CollectionBindingOperations
             // 转换整个载荷后再写目标, 避免类型错误留下部分插入.
             var added = Items<T>(e.NewItems);
             var removed = Items<T>(e.OldItems);
+            if (ResyncListIfNeeded(source, target, added.Length - removed.Length))
+                return;
             switch (e.Action)
             {
                 case NotifyCollectionChangedAction.Add:
@@ -99,6 +109,25 @@ internal static class CollectionBindingOperations
                     );
             }
         };
+    }
+
+    private static bool ResyncListIfNeeded<T>(object source, IList<T> target, int delta)
+    {
+        // 本库源在通知期间禁止新绑定, 且批量操作可能在提交后逐项通知.
+        if (delta == 0 || source is ICollectionNotificationState)
+            return false;
+        var count = source switch
+        {
+            ICollection<T> collection => collection.Count,
+            IReadOnlyCollection<T> collection => collection.Count,
+            ICollection collection => collection.Count,
+            _ => -1,
+        };
+        if (count < 0 || count - target.Count == delta)
+            return false;
+
+        ResetList(target, Snapshot<T>(source));
+        return true;
     }
 
     private static void ResetList<T>(IList<T> target, T[] items)
@@ -139,9 +168,7 @@ internal static class CollectionBindingOperations
                     target.Remove(e.OldPair!.Value.Key);
                     break;
                 case DictionaryChangeAction.Replace:
-                    var replacement = e.NewPair!.Value;
-                    target.Remove(e.OldPair!.Value.Key);
-                    target[replacement.Key] = replacement.Value;
+                    ReplacePair(target, e.OldPair!.Value, e.NewPair!.Value);
                     break;
                 case DictionaryChangeAction.Clear:
                     ResetDictionary(target, Snapshot<KeyValuePair<TKey, TValue>>(source));
@@ -183,10 +210,7 @@ internal static class CollectionBindingOperations
                         target.Remove(pair.Key);
                     break;
                 case NotifyCollectionChangedAction.Replace:
-                    foreach (var pair in removed)
-                        target.Remove(pair.Key);
-                    foreach (var pair in added)
-                        target[pair.Key] = pair.Value;
+                    ReplacePairs(target, removed, added);
                     break;
                 default:
                     throw new NotSupportedException(
@@ -194,6 +218,106 @@ internal static class CollectionBindingOperations
                     );
             }
         };
+    }
+
+    private static bool SameKey<TKey>(TKey previous, TKey next, IEqualityComparer<TKey>? comparer)
+        where TKey : notnull
+    {
+        // 比较器等价不代表键实例相同, 显式换键时仍需写入新的键.
+        if (typeof(TKey).IsValueType is false)
+            return ReferenceEquals(previous, next);
+        if (comparer is null || comparer.Equals(previous, next) is false)
+            return false;
+        // 默认相等性仅比较时间点, 不能丢失显式换键携带的偏移量.
+        if (previous is DateTimeOffset oldTime && next is DateTimeOffset newTime)
+            return oldTime.EqualsExact(newTime);
+        return EqualityComparer<TKey>.Default.Equals(previous, next);
+    }
+
+    private static void UpdateValue<TKey, TValue>(
+        IDictionary<TKey, TValue> target,
+        KeyValuePair<TKey, TValue> pair
+    )
+        where TKey : notnull
+    {
+        if (target is IBindingDictionary<TKey, TValue> observable)
+            observable.SetBoundValue(pair.Key, pair.Value);
+        else
+            target[pair.Key] = pair.Value;
+    }
+
+    private static void ReplacePair<TKey, TValue>(
+        IDictionary<TKey, TValue> target,
+        KeyValuePair<TKey, TValue> previous,
+        KeyValuePair<TKey, TValue> next
+    )
+        where TKey : notnull
+    {
+        var comparer = CollectionSourceComparer.KnownDictionaryComparer(target);
+        if (SameKey(previous.Key, next.Key, comparer))
+        {
+            UpdateValue(target, next);
+            return;
+        }
+        if (
+            comparer is not null
+            && comparer.Equals(previous.Key, next.Key) is false
+            && target.ContainsKey(next.Key)
+        )
+            throw new ArgumentException(
+                "The replacement key already exists in the binding target."
+            );
+        target.Remove(previous.Key);
+        target.Add(next.Key, next.Value);
+    }
+
+    private static void ReplacePairs<TKey, TValue>(
+        IDictionary<TKey, TValue> target,
+        KeyValuePair<TKey, TValue>[] removed,
+        KeyValuePair<TKey, TValue>[] added
+    )
+        where TKey : notnull
+    {
+        if (removed.Length == 1 && added.Length == 1)
+        {
+            ReplacePair(target, removed[0], added[0]);
+            return;
+        }
+
+        // 先排除整批旧键, 允许同一通知中的键交换.
+        var comparer = CollectionSourceComparer.KnownDictionaryComparer(target);
+        if (comparer is not null)
+        {
+            var oldKeys = CollectionSourceComparer.CreateKeySet(comparer);
+            foreach (var pair in removed)
+                oldKeys.Add(pair.Key);
+            var newKeys = CollectionSourceComparer.CreateKeySet(comparer);
+            foreach (var pair in added)
+            {
+                if (
+                    newKeys.Add(pair.Key) is false
+                    || (oldKeys.Contains(pair.Key) is false && target.ContainsKey(pair.Key))
+                )
+                    throw new ArgumentException(
+                        "The replacement key already exists in the binding target."
+                    );
+            }
+        }
+        var sharedLength = Math.Min(removed.Length, added.Length);
+        bool IsUpdate(int index) =>
+            index < sharedLength && SameKey(removed[index].Key, added[index].Key, comparer);
+
+        for (var i = 0; i < removed.Length; i++)
+            if (IsUpdate(i) is false)
+                target.Remove(removed[i].Key);
+        for (var i = 0; i < added.Length; i++)
+        {
+            var pair = added[i];
+            if (IsUpdate(i))
+                UpdateValue(target, pair);
+            else
+                target.Add(pair.Key, pair.Value);
+        }
     }
 
     private static void ResetDictionary<TKey, TValue>(

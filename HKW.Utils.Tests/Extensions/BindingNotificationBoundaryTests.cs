@@ -1,4 +1,6 @@
+using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.ComponentModel;
 using HKW.HKWUtils.Extensions;
 using HKW.HKWUtils.Observable;
 
@@ -8,6 +10,57 @@ namespace HKW.HKWUtilsTests.Extensions;
 [DoNotParallelize]
 public class BindingNotificationBoundaryTests
 {
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void BindingDuringExternalCountNotificationDoesNotReplayChange(bool remove)
+    {
+        var source = new ObservableCollection<int> { 1, 2, 3 };
+        var target = new ObservableCollection<int>();
+        IDisposable? token = null;
+        ((INotifyPropertyChanged)source).PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(source.Count))
+                token ??= source.BindingList(target);
+        };
+        if (remove)
+            source.RemoveAt(1);
+        else
+            source.Insert(1, 42);
+        using var binding = token;
+        Assert.AreSequenceEqual(source, target);
+        var actions = new List<NotifyCollectionChangedAction>();
+        target.CollectionChanged += (_, e) => actions.Add(e.Action);
+        source.Add(5);
+        Assert.AreSequenceEqual(source, target);
+        Assert.AreSequenceEqual(new[] { NotifyCollectionChangedAction.Add }, actions);
+    }
+
+    [TestMethod]
+    public void CustomListBindingResyncsWhenChangeIsAlreadyInInitialSnapshot()
+    {
+        var source = new ExternalListSource();
+        var target = new List<int>();
+        using var token = source.BindingListX(target);
+        source.PublishFirstAdd();
+        Assert.AreSequenceEqual(new[] { 42 }, target);
+    }
+
+    private sealed class ExternalListSource : IReadOnlyCollection<int>, INotifyListChanged<int>
+    {
+        private readonly ObservableList<int> _items = new([42]);
+        public event ObservableListChangedEventHandler<int>? ListChanged;
+        public int Count => _items.Count;
+
+        public IEnumerator<int> GetEnumerator() => _items.GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() =>
+            GetEnumerator();
+
+        public void PublishFirstAdd() =>
+            ListChanged?.Invoke(_items, new(ListChangeAction.Add, 42, 0));
+    }
+
     [TestMethod]
     public void OrdinarySubscriptionsRemainAllowedWhileNewBindingsAreRejected()
     {

@@ -96,7 +96,7 @@ public class ObservableSelectableDictionaryWrapper<TKey, TValue, TDictionary>
     )
     {
         if (_hasSelection && Comparer.Equals(_selectedItem.Key, oldPair.Key))
-            CommitSelection(newPair, true);
+            CommitSelection(newPair, true, replaced: true);
 
         base.OnDictionaryReplaced(args, newPair, oldPair);
     }
@@ -143,13 +143,18 @@ public class ObservableSelectableDictionaryWrapper<TKey, TValue, TDictionary>
     /// </summary>
     private protected void ClearSelectionCore() => CommitSelection(default, false);
 
-    private void CommitSelection(KeyValuePair<TKey, TValue> item, bool hasSelection)
+    private void CommitSelection(
+        KeyValuePair<TKey, TValue> item,
+        bool hasSelection,
+        bool replaced = false
+    )
     {
         var selectionChanged = _hasSelection != hasSelection;
         var keyChanged =
-            EqualityComparer<TKey>.Default.Equals(_selectedItem.Key, item.Key) is false;
+            _hasSelection && hasSelection && Comparer.Equals(_selectedItem.Key, item.Key) is false;
         var valueChanged =
-            EqualityComparer<TValue>.Default.Equals(_selectedItem.Value, item.Value) is false;
+            replaced
+            || EqualityComparer<TValue>.Default.Equals(_selectedItem.Value, item.Value) is false;
         if (selectionChanged is false && keyChanged is false && valueChanged is false)
             return;
 
